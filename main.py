@@ -34,6 +34,16 @@ def output_dir() -> Path:
     MAKEFUN_OUTPUT_DIR such as out/nested/deep failed with
     FileNotFoundError ("No such file or directory") because the parent
     directories did not exist yet. mkdir now uses parents=True.
+
+    DEFECT FIX 2 (found 2026-12-05 in local testing): when the chosen
+    output directory cannot be created at all -- e.g.
+    MAKEFUN_OUTPUT_DIR points at an existing regular file
+    (FileExistsError), under a regular file (NotADirectoryError), or
+    under a read-only filesystem such as /proc (FileNotFoundError) --
+    main() used to crash with an unhandled traceback and no entry.txt
+    was written. main() now catches the OSError from mkdir and falls
+    back to ./output instead; the entry bytes are identical either
+    way, and only a failure of the fallback itself exits non-zero.
     """
     env_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
     if env_dir:
@@ -91,7 +101,32 @@ def verify_written(path: Path, expected: str) -> None:
 def main() -> None:
     self_check(ENTRY)
     out_dir = output_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # The chosen output directory cannot be created (see the
+        # DEFECT FIX 2 note in output_dir): fall back to ./output
+        # instead of crashing with a traceback, so the entry is
+        # still written. Only a failure of the fallback itself, or
+        # the fallback being the very directory that failed, exits
+        # non-zero -- with a clear message, not a traceback.
+        fallback = Path("output")
+        if out_dir.resolve() == fallback.resolve():
+            raise SystemExit(
+                f"cannot create output directory {out_dir}: {exc}"
+            ) from exc
+        print(
+            f"warning: cannot use output directory {out_dir} "
+            f"({exc}); falling back to {fallback}"
+        )
+        out_dir = fallback
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc2:
+            raise SystemExit(
+                f"cannot create fallback output directory "
+                f"{out_dir}: {exc2}"
+            ) from exc2
     out = out_dir / "entry.txt"
     out.write_text(ENTRY, encoding="utf-8")
     print(f"wrote {len(ENTRY)} chars to {out}")
